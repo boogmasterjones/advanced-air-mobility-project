@@ -63,23 +63,30 @@ def _time(text: str) -> datetime:
     return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
 
 
-def _replay(origin_id: str, dest_id: str, deadline_min: int, as_of: str) -> dict:
+def _gain(points: float | None) -> float | None:
+    """Points on the form (2, 5, 10...) to the share the engine uses."""
+    return None if points is None else points / 100
+
+
+def _replay(origin_id: str, dest_id: str, deadline_min: int, as_of: str,
+            min_gain_pts: float | None = None) -> dict:
     origin, dest = _pads(origin_id, dest_id)
     when, span = _time(as_of), history.available_range()
     if span is None:
         raise HTTPException(503, "The weather archive is not installed on this server")
     if not (span[0] + timedelta(hours=6) <= when <= span[1] - timedelta(hours=4)):
         raise HTTPException(422, f"Pick a time between {span[0]:%Y-%m-%d} and {span[1]:%Y-%m-%d}")
-    return replay_engine.replay(origin=origin, dest=dest, deadline_min=deadline_min, as_of=when)
+    return replay_engine.replay(origin=origin, dest=dest, deadline_min=deadline_min, as_of=when,
+                                min_gain=_gain(min_gain_pts))
 
 
 @router.post("/cases/evaluate", response_model=CaseOut)
 def evaluate_case(case: CaseIn):
     if case.as_of:  # Time Machine: answer as the app would have at that moment
-        return _replay(case.origin_id, case.dest_id, case.deadline_min, case.as_of)["then"]
+        return _replay(case.origin_id, case.dest_id, case.deadline_min, case.as_of, case.min_gain_pts)["then"]
     origin, dest = _pads(case.origin_id, case.dest_id)
     return build_case(origin=origin, dest=dest, deadline_min=case.deadline_min,
-                      now=datetime.now(timezone.utc)).out
+                      now=datetime.now(timezone.utc), min_gain=_gain(case.min_gain_pts)).out
 
 
 @router.get("/forecast", response_model=ForecastOut)

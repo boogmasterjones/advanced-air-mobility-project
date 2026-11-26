@@ -50,6 +50,7 @@ export type CaseResult = {
   facts: Fact[];
   decision_owner: string;
   as_of?: string | null;
+  min_gain_pts?: number | null; // the policy the suggestion was made with (see evaluateCase)
   forecasts?: StationForecast[];
   map?: MapData | null;
 };
@@ -121,6 +122,9 @@ export const getFacilities = () => call<Facility[]>("/api/facilities");
 export const evaluateCase = (body: {
   origin_id: string; dest_id: string; deadline_min: number; category: string;
   as_of?: string; // demo mode: answer as of this past moment, from the weather archive
+  // Hospital policy: suggest an aircraft only if it adds more than this many points of
+  // on-time chance over ground alone. Left out, the app default applies.
+  min_gain_pts?: number;
 }) => call<CaseResult>("/api/cases/evaluate", post(body));
 
 export const readRequest = (text: string) => call<IntakeResult>("/api/intake", post({ text }));

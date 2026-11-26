@@ -114,7 +114,8 @@ STRATEGY_LABEL = {"ground_only": "Ground ambulance only", "air_only": "Air taxi 
                   "air_and_ground": "Air taxi with ground backup"}
 
 
-def _result_facts(ledger: Ledger, options: list[decision.Option], recommended: str, deadline_min: int) -> None:
+def _result_facts(ledger: Ledger, options: list[decision.Option], recommended: str, deadline_min: int,
+                  min_gain: float | None = None) -> None:
     """The engine's results as facts, so the written brief can only quote numbers that
     exist in the ledger. Chances are stored in percent because that is how people say them."""
     src = "decision engine (2,000 simulated outcomes)"
@@ -130,6 +131,11 @@ def _result_facts(ledger: Ledger, options: list[decision.Option], recommended: s
     ledger.add("Option the engine suggests", STRATEGY_LABEL[recommended],
                source="decision rule: best chance by the deadline; close calls go to ground, then to air with ground backup",
                confidence="computed")
+    # The policy behind "close call": how much on-time chance an aircraft has to add.
+    gap = decision.CLOSE_CALL if min_gain is None else min(max(min_gain, 0.0), decision.MAX_MIN_GAIN)
+    ledger.add("On-time chance an aircraft must add before it is suggested", round(gap * 100, 1), unit="points",
+               source="app default" if min_gain is None else "set on the case form",
+               confidence="assumption" if min_gain is None else "reported")
 
 
 @dataclass
@@ -146,10 +152,11 @@ class Built:
     stations: list[dict]
     flight_start: datetime
     flight_end: datetime
+    options: list[decision.Option]   # as the app saw them at the time, for scoring other settings
 
 
 def build_case(*, origin: dict, dest: dict, deadline_min: int, now: datetime,
-               source: WeatherSource | None = None) -> Built:
+               source: WeatherSource | None = None, min_gain: float | None = None) -> Built:
     ledger = Ledger(now=now)
     pickup_opts = stations_near(origin["lat"], origin["lon"])
     drop_opts = stations_near(dest["lat"], dest["lon"])
@@ -230,8 +237,8 @@ def build_case(*, origin: dict, dest: dict, deadline_min: int, now: datetime,
     for o in options:
         if o.strategy != "ground_only":
             o.fact_ids = o.fact_ids + weather_ids
-    recommended = decision.recommend(options)
-    _result_facts(ledger, options, recommended, deadline_min)
+    recommended = decision.recommend(options, min_gain)
+    _result_facts(ledger, options, recommended, deadline_min, min_gain)
     flying = any(o.strategy == "air_only" and o.status == "OK" for o in options)
     outs = alternates.check(decision.profiles()["air_taxi_a"], origin, dest, base, w0.temp_c) if flying else None
     out = {
@@ -239,6 +246,8 @@ def build_case(*, origin: dict, dest: dict, deadline_min: int, now: datetime,
         "options": [o.model_dump() for o in options], "recommended": recommended,
         "facts": ledger.all(), "decision_owner": DECISION_OWNER,
         "as_of": now.astimezone(timezone.utc).isoformat(timespec="seconds"),
+        "min_gain_pts": round(100 * (decision.CLOSE_CALL if min_gain is None
+                                     else min(max(min_gain, 0.0), decision.MAX_MIN_GAIN)), 1),
         "forecasts": forecasts,
         "map": {"road": road.geometry, "road_is_routed": road.routed,
                 "air_base": base, "air": [[base["lon"], base["lat"]], [origin["lon"], origin["lat"]],
@@ -248,4 +257,4 @@ def build_case(*, origin: dict, dest: dict, deadline_min: int, now: datetime,
                 "min_margin_min": outs["min_margin_min"] if outs else None},
     }
     return Built(out=out, road=road, base=base, wind=wind, temp_c=w0.temp_c, local_hour=local_hour, weekday=weekday,
-                 stations=[st for st, _, _ in ends], flight_start=start, flight_end=end)
+                 stations=[st for st, _, _ in ends], flight_start=start, flight_end=end, options=options)

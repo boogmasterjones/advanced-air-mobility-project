@@ -48,10 +48,11 @@ def score(recommended: str, truth: list[decision.Option]) -> dict:
     }
 
 
-def replay(*, origin: dict, dest: dict, deadline_min: int, as_of: datetime) -> dict:
+def replay(*, origin: dict, dest: dict, deadline_min: int, as_of: datetime,
+           min_gain: float | None = None) -> dict:
     """Returns the fields of contracts.ReplayOut as a dict."""
     built = build_case(origin=origin, dest=dest, deadline_min=deadline_min, now=as_of,
-                       source=history.ArchiveWeather())
+                       source=history.ArchiveWeather(), min_gain=min_gain)
     flew = actual_weather(built)
     out = {"as_of": built.out["as_of"], "then": built.out, "actual_flyable": flew,
            "actual_best_strategy": None, "regret_min": None, "regret_chance": None, "actual_options": None}

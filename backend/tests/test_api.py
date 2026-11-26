@@ -163,6 +163,29 @@ def test_demo_mode_answers_from_saved_weather_without_the_network():
     assert all("aviationweather" not in f["source"] for f in out["facts"])
 
 
+def test_the_setting_changes_only_the_suggestion_and_is_on_the_receipts():
+    """`min_gain_pts` is the hospital's policy: how much on-time chance an aircraft must add."""
+    saved = CASE | {"deadline_min": 150, "as_of": "2024-07-15T19:00:00Z"}
+    base = client.post("/api/cases/evaluate", json=saved).json()
+    assert base["min_gain_pts"] == 2
+    by = {o["strategy"]: o["p_by_deadline"] for o in base["options"]}
+    gain = 100 * (max(by["air_only"], by["air_and_ground"]) - by["ground_only"])
+    assert 2 < gain < 30, "pick another saved case: this one cannot show the setting"
+    assert base["recommended"] != "ground_only"
+    strict = client.post("/api/cases/evaluate", json=saved | {"min_gain_pts": 30}).json()
+    assert strict["recommended"] == "ground_only" and strict["min_gain_pts"] == 30
+    assert strict["options"] == base["options"]                      # the numbers do not move, only the pick
+
+    def setting(out):
+        return next(f for f in out["facts"] if f["label"].startswith("On-time chance an aircraft must add"))
+    assert (setting(base)["value"], setting(base)["confidence"]) == (2, "assumption")
+    assert (setting(strict)["value"], setting(strict)["source"]) == (30, "set on the case form")
+    suggested = next(f for f in strict["facts"] if f["label"] == "Option the engine suggests")
+    assert suggested["value"] == "Ground ambulance only"
+    for bad in (-1, 31, "lots"):
+        assert client.post("/api/cases/evaluate", json=saved | {"min_gain_pts": bad}).status_code == 422
+
+
 def test_replay_rejects_times_outside_the_archive():
     params = {"date": "2031-01-01T00:00Z", "origin_id": "61FL", "dest_id": "7FD7", "deadline_min": 60}
     assert client.get("/api/replay", params=params).status_code == 422

@@ -15,6 +15,11 @@ Half the cases are drawn at random hours (mostly calm, like real life) and half 
 airport, because calm hours cannot tell the policies apart. Both groups are reported.
 Road times and the aircraft are modeled or simulated in the replay, as in the app.
 
+The same cases are also re-scored at other values of the app's one policy setting: how
+many points of on-time chance an aircraft must add before it is suggested (SETTINGS_PTS).
+The default (2 points) was fixed before the test year was first scored and is not changed
+by these results; the table shows a hospital what a stricter setting would cost and save.
+
 Run from backend/:
     python -m eval_engine.replay_eval            # 400 cases
     python -m eval_engine.replay_eval --cases 100
@@ -42,6 +47,7 @@ HOSPITAL_WORDS = re.compile(r"HOSP|MED|HEALTH|MEML|RGNL|CLINIC|TRAUMA|SHANDS|BAP
 DEADLINES = (90, 120, 150, 180)
 MIN_FLIGHT_MI, MAX_FLIGHT_MI = 15, 70
 VEHICLES = {"ground_only": 1, "air_only": 1, "air_and_ground": 2}
+SETTINGS_PTS = (0, 2, 5, 10, 15, 20)   # 2 is the app default (decision.CLOSE_CALL)
 HOUR = timedelta(hours=1)
 
 
@@ -104,26 +110,55 @@ def run_case(origin: dict, dest: dict, deadline: int, when: datetime) -> dict | 
             "origin_name": origin["name"], "dest_name": dest["name"], "deadline_min": deadline,
             "actual_flyable": flew, "forecast_chance_pct": weather_fact,
             "best": replay.score("ground_only", truth)["actual_best_strategy"],
-            "policies": {name: {"choice": choice, **replay.score(choice, truth)} for name, choice in choices.items()}}
+            "policies": {name: {"choice": choice, **replay.score(choice, truth)} for name, choice in choices.items()},
+            # The app's own options at that moment, decided again at each policy setting.
+            "settings": {str(pts): {"choice": choice, **replay.score(choice, truth)}
+                         for pts in SETTINGS_PTS
+                         for choice in [decision.recommend(built.options, pts / 100)]}}
 
 
-def summarize(cases: list[dict]) -> dict:
-    out = {"cases": len(cases), "weather_stayed_flyable": round(mean(c["actual_flyable"] for c in cases), 3),
-           "policies": {}}
-    for name in cases[0]["policies"]:
-        rows = [c["policies"][name] for c in cases]
-        out["policies"][name] = {
-            "mean_regret_min": round(mean(r["regret_min"] for r in rows), 2),
-            "mean_chance_on_time": round(mean(r["chance_on_time"] for r in rows), 4),
-            "mean_chance_lost": round(mean(r["regret_chance"] for r in rows), 4),
-            "picked_best_choice": round(mean(r["choice"] == r["actual_best_strategy"] for r in rows), 3),
-            "vehicles_per_case": round(mean(VEHICLES[r["choice"]] for r in rows), 2),
-            "aircraft_sent": round(mean(r["choice"] != "ground_only" for r in rows), 3),
-            # An aircraft was sent and the weather then closed: a launch that helped nobody.
-            "aircraft_sent_for_nothing": round(mean(r["choice"] != "ground_only" and not c["actual_flyable"]
-                                                    for r, c in zip(rows, cases)), 3),
-        }
-    return out
+def stats(rows: list[dict], cases: list[dict]) -> dict:
+    """One way of deciding, over a group of cases (rows[i] is its result on cases[i])."""
+    return {
+        "mean_regret_min": round(mean(r["regret_min"] for r in rows), 2),
+        "mean_chance_on_time": round(mean(r["chance_on_time"] for r in rows), 4),
+        "mean_chance_lost": round(mean(r["regret_chance"] for r in rows), 4),
+        "picked_best_choice": round(mean(r["choice"] == r["actual_best_strategy"] for r in rows), 3),
+        "vehicles_per_case": round(mean(VEHICLES[r["choice"]] for r in rows), 2),
+        "aircraft_sent": round(mean(r["choice"] != "ground_only" for r in rows), 3),
+        # An aircraft was sent and the weather then closed: a launch that helped nobody.
+        "aircraft_sent_for_nothing": round(mean(r["choice"] != "ground_only" and not c["actual_flyable"]
+                                                for r, c in zip(rows, cases)), 3),
+    }
+
+
+def versus_old_rule(rows: list[dict], cases: list[dict], rng: random.Random) -> dict:
+    """The same cases decided by the old "weather right now" rule, subtracted case by case.
+    The 95% range comes from re-drawing the cases 2,000 times (a paired bootstrap): if it
+    includes 0, this many cases cannot tell the two apart."""
+    rule = [c["policies"]["weather_now"] for c in cases]
+    on_time = [100 * (r["chance_on_time"] - b["chance_on_time"]) for r, b in zip(rows, rule)]
+    minutes = [r["regret_min"] - b["regret_min"] for r, b in zip(rows, rule)]
+
+    def spread(diffs: list[float]) -> list[float]:
+        means = sorted(mean(rng.choices(diffs, k=len(diffs))) for _ in range(2000))
+        return [round(means[49], 2), round(means[1949], 2)]
+
+    return {"on_time_pts": round(mean(on_time), 2), "on_time_pts_95": spread(on_time),
+            "minutes_lost": round(mean(minutes), 2), "minutes_lost_95": spread(minutes)}
+
+
+def summarize(cases: list[dict], seed: int = 0) -> dict:
+    rng = random.Random(seed)   # its own stream: the cases drawn never depend on it
+    settings = {}
+    for pts in cases[0]["settings"]:
+        rows = [c["settings"][pts] for c in cases]
+        settings[pts] = {**stats(rows, cases), "vs_old_rule": versus_old_rule(rows, cases, rng)}
+    policies = {name: stats([c["policies"][name] for c in cases], cases) for name in cases[0]["policies"]}
+    # The fairest single comparison with the old rule: the setting that launches about as often.
+    same = min(settings, key=lambda pts: abs(settings[pts]["aircraft_sent"] - policies["weather_now"]["aircraft_sent"]))
+    return {"cases": len(cases), "weather_stayed_flyable": round(mean(c["actual_flyable"] for c in cases), 3),
+            "policies": policies, "settings": settings, "setting_with_launches_closest_to_old_rule": same}
 
 
 def weather_calibration(cases: list[dict]) -> list[dict]:
@@ -235,7 +270,7 @@ def main() -> int:
             groups[group].append(case)
 
     every = groups["random_hours"] + groups["active_weather_hours"]
-    summary = {name: summarize(cases) for name, cases in groups.items() if cases}
+    summary = {name: summarize(cases, args.seed) for name, cases in groups.items() if cases}
     picks = demo_days(every, DOCS / "demo_days.md")
     active = summary.get("active_weather_hours", {}).get("policies", {})
     calm = summary.get("random_hours", {}).get("policies", {})
@@ -252,11 +287,19 @@ def main() -> int:
         "weather_year": span[0].year, "seed": args.seed, "forecaster": forecaster.model_name(),
         "summary": summary,
         "weather_chance_check": weather_calibration(every),
-        "demo_cases": picks, "cases": every,
+        "demo_cases": picks,
+        # Per case, only the choice at each setting is kept; the scores are in the summary.
+        "cases": [{**c, "settings": {pts: row["choice"] for pts, row in c["settings"].items()}} for c in every],
         "how_to_read": "regret_min: minutes lost against the fastest choice under the weather that really "
                        "happened. aircraft_sent_for_nothing: an aircraft was sent and the weather then closed. "
                        "always_both loses no minutes by construction but sends an aircraft every time. "
-                       "weather_chance_check: the chance shown on screen against how often the weather held.",
+                       "weather_chance_check: the chance shown on screen against how often the weather held. "
+                       "settings: the app's own choices on the same cases at other values of its policy "
+                       "setting (points of on-time chance an aircraft must add before it is suggested). "
+                       f"The default, {round(decision.CLOSE_CALL * 100)} points, was fixed before this test "
+                       "and was not tuned on it. vs_old_rule: the difference against the old rule on the "
+                       "same cases, with a 95% range from re-drawing the cases; a range that includes 0 "
+                       "means the test cannot tell the two apart.",
         "metrics": [
             {"id": "E2", "name": "Aircraft sent for nothing in active weather (share of cases)",
              "value": get(active, "ours", "aircraft_sent_for_nothing"),
@@ -280,6 +323,15 @@ def main() -> int:
         for policy, r in s["policies"].items():
             print(f"  {policy:14} {r['mean_regret_min']:>9.2f} {r['mean_chance_on_time']:>8.1%} "
                   f"{r['aircraft_sent']:>9.0%} {r['aircraft_sent_for_nothing']:>12.0%}")
+    for name, s in summary.items():
+        print(f"{name}: the app at other settings (points an aircraft must add)")
+        for pts, r in s["settings"].items():
+            v = r["vs_old_rule"]
+            print(f"  {pts + ' pts':14} {r['mean_regret_min']:>9.2f} {r['mean_chance_on_time']:>8.1%} "
+                  f"{r['aircraft_sent']:>9.0%} {r['aircraft_sent_for_nothing']:>12.0%}   vs old rule: on time "
+                  f"{v['on_time_pts']:+.1f} pts {v['on_time_pts_95']}, minutes lost {v['minutes_lost']:+.1f} "
+                  f"{v['minutes_lost_95']}")
+        print(f"  launches closest to the old rule at {s['setting_with_launches_closest_to_old_rule']} pts")
     print("When the app said X% chance the weather holds for the flight:")
     for row in out["weather_chance_check"]:
         print(f"  {row['app_said']:>12}: {row['cases']:>4} cases, it held in {row['stayed_flyable_pct']}%")

@@ -28,6 +28,9 @@ class CaseIn(BaseModel):
     deadline_min: int = Field(ge=1, le=48 * 60)
     category: str = "other"
     as_of: str | None = Field(None, description="ISO time. Set only by the Time Machine (PLANNED)")
+    # Optional policy: suggest an aircraft only if it adds more than this many points of
+    # on-time chance over ground alone. Left out, the app default (2) is used.
+    min_gain_pts: float | None = Field(None, ge=0, le=30)
 
 
 class OptionOut(BaseModel):
@@ -51,6 +54,7 @@ class CaseOut(BaseModel):
     decision_owner: str
     # Optional extras (added later; older clients can ignore them)
     as_of: str | None = None  # the time the answer was built for (UTC)
+    min_gain_pts: float | None = None  # the policy the suggestion was made with (see CaseIn)
     forecasts: list[dict] = []  # per airport: {station, role, issued_at, model, points[]}
     map: dict | None = None  # {road: [[lon, lat]...], road_is_routed, air_base, air: [[lon, lat]...]}
 

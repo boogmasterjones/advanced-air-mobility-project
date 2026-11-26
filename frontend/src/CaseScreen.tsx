@@ -20,6 +20,10 @@ const AUDIT_KEY = "car-or-air-audit";
 // screen works when the live weather service or the venue network is down. Always labeled.
 const SAVED_MOMENT = "2024-07-15T19:00:00Z";
 const SAVED_LABEL = "July 15, 2024, 3:00 PM Florida time";
+// Hospital policy: how much on-time chance an aircraft must add before the app suggests it.
+// The Evidence tab shows what each setting costs and saves on replayed cases.
+const DEFAULT_GAIN = 2;
+const GAIN_CHOICES = [2, 5, 10, 15, 20];
 
 type AuditEntry = { at: string; action: string; option: string; reason: string; trip: string };
 
@@ -52,10 +56,12 @@ export default function CaseScreen({ facilities }: { facilities: Facility[] }) {
   const [override, setOverride] = useState<Strategy>("ground_only");
   const [decisionError, setDecisionError] = useState("");
   const [saved, setSaved] = useState(false); // demo mode: saved weather instead of the live feed
+  const [minGain, setMinGain] = useState(DEFAULT_GAIN);
 
   const byId = useMemo(() => Object.fromEntries(facilities.map((f) => [f.faa_id, f])), [facilities]);
   const stale = result !== null &&
-    (result.origin.faa_id !== originId || result.dest.faa_id !== destId || asked !== deadline);
+    (result.origin.faa_id !== originId || result.dest.faa_id !== destId || asked !== deadline ||
+     (result.min_gain_pts ?? DEFAULT_GAIN) !== minGain);
 
   async function read() {
     setReading(true); setError(""); setIntake(null);
@@ -78,7 +84,8 @@ export default function CaseScreen({ facilities }: { facilities: Facility[] }) {
     setBusy(true); setError(""); setBrief(null); setBriefError(""); setOpenFact(null); setDecisionError("");
     try {
       const out = await evaluateCase({ origin_id: originId, dest_id: destId, deadline_min: deadline, category,
-                                       ...(saved ? { as_of: SAVED_MOMENT } : {}) });
+                                       ...(saved ? { as_of: SAVED_MOMENT } : {}),
+                                       ...(minGain !== DEFAULT_GAIN ? { min_gain_pts: minGain } : {}) });
       setResult(out); setAsked(deadline); setOverride(out.recommended);
       setBriefBusy(true);
       getBrief(out).then(setBrief).catch((e: Error) => setBriefError(e.message)).finally(() => setBriefBusy(false));
@@ -169,6 +176,13 @@ export default function CaseScreen({ facilities }: { facilities: Facility[] }) {
             <button key={m} className={deadline === m ? "chip on" : "chip"} onClick={() => setDeadline(m)}>{m} min</button>
           ))}
         </div>
+        <label>Suggest an aircraft only if it adds more than
+          <select id="min-gain" value={minGain} onChange={(e) => setMinGain(Number(e.target.value))}>
+            {GAIN_CHOICES.map((g) => (
+              <option key={g} value={g}>{g} points of on-time chance{g === DEFAULT_GAIN ? " (default)" : ""}</option>
+            ))}
+          </select>
+        </label>
         <label className="check">
           <input type="checkbox" checked={saved} onChange={(e) => setSaved(e.target.checked)} />
           <span>Demo mode: use saved weather from {SAVED_LABEL} instead of the live feed</span>
@@ -194,6 +208,11 @@ export default function CaseScreen({ facilities }: { facilities: Facility[] }) {
             <span className="muted"> · {placeName(result.origin)} to {placeName(result.dest)}, within {asked} min</span>
           </h2>
           <OptionCards options={result.options} recommended={result.recommended} deadline={asked} onFact={setOpenFact} />
+          <p className="muted">
+            Your setting: an aircraft is suggested only if it adds more than {result.min_gain_pts ?? DEFAULT_GAIN} points
+            of on-time chance over ground alone. A higher setting sends fewer aircraft that end up not flying,
+            and loses more minutes when the flight would have made it (see the Evidence tab).
+          </p>
           <div className="two-col">
             <BriefPanel brief={brief} busy={briefBusy} error={briefError} onFact={setOpenFact} />
             <ForecastStrip forecasts={result.forecasts ?? []} />

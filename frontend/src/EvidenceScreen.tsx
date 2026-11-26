@@ -12,12 +12,18 @@ type Horizon = {
 
 const SERIES = "#2a78d6";
 const pct = (v: number) => `${Math.round(v * 100)}%`;
+// One decimal where halves matter: 61 of 200 cases is 30.5%, not 30% or 31%.
+const pct1 = (v: number) => `${Math.round(v * 1000) / 10}%`;
 const skill = (v: number | null | undefined) => (v == null ? "–" : `${v > 0 ? "+" : ""}${Math.round(v * 100)}%`);
 
-function show(v: EvalMetric["value"]): string {
+/** Shares of cases are stored as fractions; people read them as percentages. */
+function show(v: EvalMetric["value"], asShare = false): string {
   if (v === null || v === undefined) return "not run yet";
-  return typeof v === "number" ? String(Math.round(v * 1000) / 1000) : v;
+  if (typeof v !== "number") return v;
+  return asShare ? `${Math.round(v * 1000) / 10}%` : String(Math.round(v * 1000) / 1000);
 }
+const isShare = (m: EvalMetric) => /share of cases/i.test(m.name);
+const signed = (v: number) => `${v > 0 ? "+" : v < 0 ? "−" : ""}${Math.abs(v).toFixed(1)}`;
 
 /** When the forecaster says 70%, does it happen about 70% of the time? Dots on the line mean yes. */
 function ReliabilityChart({ bands }: { bands: Band[] }) {
@@ -118,7 +124,14 @@ function ForecasterDetail({ e1 }: { e1: { horizons: Record<string, Horizon>; tes
 type Policy = {
   mean_regret_min: number; mean_chance_on_time: number; aircraft_sent: number; aircraft_sent_for_nothing: number;
 };
-type ReplayGroup = { cases: number; weather_stayed_flyable: number; policies: Record<string, Policy> };
+type VsRule = {
+  on_time_pts: number; on_time_pts_95: [number, number]; minutes_lost: number; minutes_lost_95: [number, number];
+};
+type Setting = Policy & { vs_old_rule?: VsRule };
+type ReplayGroup = {
+  cases: number; weather_stayed_flyable: number; policies: Record<string, Policy>;
+  settings?: Record<string, Setting>; setting_with_launches_closest_to_old_rule?: string;
+};
 type ChanceRow = { app_said: string; cases: number; mean_app_said_pct: number; stayed_flyable_pct: number };
 
 const POLICY_LABEL: Record<string, string> = {
@@ -128,6 +141,50 @@ const POLICY_LABEL: Record<string, string> = {
 const GROUP_LABEL: Record<string, string> = {
   random_hours: "Random hours of the year", active_weather_hours: "Hours with storms or bad weather nearby",
 };
+
+/** The app's one policy setting, re-scored on the same replayed cases, next to the old rule. */
+function SettingsTable({ group, defaultPts }: { group: ReplayGroup; defaultPts: string }) {
+  const rule = group.policies.weather_now;
+  const same = group.setting_with_launches_closest_to_old_rule;
+  if (!group.settings) return null;
+  const range = (r: [number, number]) => `${signed(r[0])} to ${signed(r[1])}`;
+  return (
+    <div className="table-wrap">
+      <table>
+        <thead><tr>
+          <th>Aircraft must add more than</th><th>Minutes lost</th><th>On time</th><th>Aircraft sent</th>
+          <th>Sent for nothing</th><th>On time, against the old rule</th><th>Minutes lost, against the old rule</th>
+        </tr></thead>
+        <tbody>
+          {Object.entries(group.settings).map(([pts, r]) => (
+            <tr key={pts} className={pts === defaultPts ? "selected" : ""}>
+              <td>
+                {pts} points{pts === defaultPts ? " (app default)" : ""}
+                {pts === same && <span className="muted"> · sends about as often as the old rule</span>}
+              </td>
+              <td className="num">{r.mean_regret_min.toFixed(1)}</td>
+              <td className="num">{pct1(r.mean_chance_on_time)}</td>
+              <td className="num">{pct1(r.aircraft_sent)}</td>
+              <td className="num">{pct1(r.aircraft_sent_for_nothing)}</td>
+              <td className="num">{r.vs_old_rule ? `${signed(r.vs_old_rule.on_time_pts)} points (${range(r.vs_old_rule.on_time_pts_95)})` : "–"}</td>
+              <td className="num">{r.vs_old_rule ? `${signed(r.vs_old_rule.minutes_lost)} min (${range(r.vs_old_rule.minutes_lost_95)})` : "–"}</td>
+            </tr>
+          ))}
+          {rule && (
+            <tr>
+              <td>Old rule: weather right now</td>
+              <td className="num">{rule.mean_regret_min.toFixed(1)}</td>
+              <td className="num">{pct1(rule.mean_chance_on_time)}</td>
+              <td className="num">{pct1(rule.aircraft_sent)}</td>
+              <td className="num">{pct1(rule.aircraft_sent_for_nothing)}</td>
+              <td className="num">–</td><td className="num">–</td>
+            </tr>
+          )}
+        </tbody>
+      </table>
+    </div>
+  );
+}
 
 function ReplayDetail({ e2 }: { e2: { summary: Record<string, ReplayGroup>; weather_chance_check?: ChanceRow[]; weather_year: number } }) {
   return (
@@ -149,9 +206,9 @@ function ReplayDetail({ e2 }: { e2: { summary: Record<string, ReplayGroup>; weat
                     <tr key={p} className={p === "ours" ? "selected" : ""}>
                       <td>{POLICY_LABEL[p] ?? p}</td>
                       <td className="num">{r.mean_regret_min.toFixed(1)}</td>
-                      <td className="num">{pct(r.mean_chance_on_time)}</td>
-                      <td className="num">{pct(r.aircraft_sent)}</td>
-                      <td className="num">{pct(r.aircraft_sent_for_nothing)}</td>
+                      <td className="num">{pct1(r.mean_chance_on_time)}</td>
+                      <td className="num">{pct1(r.aircraft_sent)}</td>
+                      <td className="num">{pct1(r.aircraft_sent_for_nothing)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -160,6 +217,19 @@ function ReplayDetail({ e2 }: { e2: { summary: Record<string, ReplayGroup>; weat
           </div>
         ))}
       </div>
+      {e2.summary.active_weather_hours?.settings && (
+        <>
+          <h4>How eager should the app be to send an aircraft?</h4>
+          <p className="muted">
+            The case screen has one setting: how much on-time chance an aircraft must add before the app suggests
+            it. These are the same {e2.summary.active_weather_hours.cases} storm-hour cases, decided again at each
+            setting. The default was fixed before this test and was not tuned on it. The last two columns are the
+            difference from the old rule on the same cases, with the range it could fall in if the cases were
+            drawn again (95%). A range that includes 0 means this test cannot tell the two apart.
+          </p>
+          <SettingsTable group={e2.summary.active_weather_hours} defaultPts="2" />
+        </>
+      )}
       {e2.weather_chance_check && e2.weather_chance_check.length > 0 && (
         <>
           <h4>Is the weather chance on the case screen honest?</h4>
@@ -209,8 +279,8 @@ export default function EvidenceScreen({ active }: { active: boolean }) {
                   <tr key={i} className={m.value === null ? "pending" : ""}>
                     <td><span className="chip static">{m.id}</span></td>
                     <td>{m.name}</td>
-                    <td className="num"><strong>{show(m.value)}</strong></td>
-                    <td className="num">{m.baseline === null ? "–" : show(m.baseline)}</td>
+                    <td className="num"><strong>{show(m.value, isShare(m))}</strong></td>
+                    <td className="num">{m.baseline === null ? "–" : show(m.baseline, isShare(m))}</td>
                     <td className="muted">{m.note}</td>
                   </tr>
                 ))}

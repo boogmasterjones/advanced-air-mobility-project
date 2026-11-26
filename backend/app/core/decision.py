@@ -26,6 +26,10 @@ from .ledger import Ledger
 
 N_DRAWS = 2000
 CLOSE_CALL = 0.02  # options within 2 points of the best count as tied
+# The same number read as a policy: an aircraft is suggested only when it adds more than
+# this much on-time chance over ground alone. A hospital can raise it (see `min_gain` in
+# recommend); eval_engine/replay_eval.py reports what each setting costs and saves.
+MAX_MIN_GAIN = 0.30
 SPREAD = 0.4       # log-scale spread of time spent waiting and at the sending hospital
 
 # The order used to break close calls: ground alone first, then air with the ambulance
@@ -228,13 +232,15 @@ def evaluate(*, origin: dict, dest: dict, deadline_min: float, local_hour: int,
     return options
 
 
-def recommend(options: list[Option]) -> str:
-    """Best chance of making the deadline. Options within 2 points of the best count as
-    tied, and a tie goes to ground alone, then to air with the ground backup. With no
-    usable numbers at all, ground is the safe default."""
+def recommend(options: list[Option], min_gain: float | None = None) -> str:
+    """Best chance of making the deadline. Options within `min_gain` of the best (2 points
+    unless the hospital sets it higher) count as tied, and a tie goes to ground alone,
+    then to air with the ground backup. With no usable numbers at all, ground is the
+    safe default."""
     usable = [o for o in options if o.status == "OK" and o.p_by_deadline is not None]
     if not usable:
         return "ground_only"
+    gap = CLOSE_CALL if min_gain is None else min(max(min_gain, 0.0), MAX_MIN_GAIN)
     best = max(o.p_by_deadline for o in usable)
-    close = [o for o in usable if o.p_by_deadline >= best - CLOSE_CALL - 1e-9]  # exactly 2 points is a tie
+    close = [o for o in usable if o.p_by_deadline >= best - gap - 1e-9]  # exactly at the gap is a tie
     return min(close, key=lambda o: PREFERENCE.index(o.strategy)).strategy
