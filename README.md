@@ -12,9 +12,9 @@ Florida is the U.S. lightning capital, and air taxis are starting test flights h
 
 ## The three screens
 
-1. **New case.** Paste a transfer request or fill the form. The app compares the three options on one time scale, shows where the minutes go (waiting, time at the hospital, travel, handoff), draws the road route, the flight path and the landing places within reach, shows the weather outlook, writes a short brief where every number links to its receipt, and logs your Approve / Hold / Override decision with a reason. A labeled demo mode answers from saved weather when the live feed or the network is down.
+1. **New case.** Paste a transfer request or fill the form. The app compares the three options on one time scale, shows where the minutes go (waiting, time at the hospital, travel, handoff), draws the road route, the flight path and the landing places within reach, shows the weather outlook, writes a short brief where every number links to its receipt, and logs your Approve / Hold / Override decision with a reason. A labeled demo mode answers from saved weather when the live feed or the network is down. One setting is the hospital's to choose: how much on-time chance an aircraft must add before the app suggests it.
 2. **Time Machine.** Pick any moment in 2024. The app answers using only the weather known at that moment, then shows what really happened and how many minutes its suggestion lost against the best choice in hindsight.
-3. **Evidence.** The test results below, read straight from the result files, plus a chart of how well the forecaster's percentages hold up.
+3. **Evidence.** The test results below, read straight from the result files, plus a chart of how well the forecaster's percentages hold up and a table of what each value of that setting costs and saves.
 
 ## What the AI does, and what is plain code
 

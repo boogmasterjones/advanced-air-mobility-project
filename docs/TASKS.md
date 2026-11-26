@@ -1,8 +1,8 @@
 # Build plan and task board
 
-## Status on Sun Nov 22 (read this first)
+## Status on Thu Nov 26 (read this first)
 
-boogmasterjones asked a Claude session to build as much as possible in one pass, across both people's folders, while the Cloud Run deploy was blocked. **Jaden: a lot of your list now has a first version. Pull `main`, run it, and change anything you like. It is your area.**
+boogmasterjones asked a Claude session to build as much as possible in one pass, across both people's folders, while the Cloud Run deploy was blocked. That work was merged into `main` on Nov 26 (pull request 1), and CI now also builds the Docker image and smoke-tests it. **Jaden: a lot of your list now has a first version. Pull `main`, run it, and change anything you like. It is your area.**
 
 | Task | State | Notes |
 |---|---|---|
@@ -20,7 +20,8 @@ Things to decide together:
 
 1. **LLM provider and key** (B0). Nothing LLM-related has been tested live.
 2. **Realistic delays changed the picture.** With published transfer delays (RESEARCH.md section 12), a 60 or 90 minute deadline is rarely met by any option. The form now defaults to 120 minutes.
-3. **Contract changes** were all new optional fields (see `backend/app/contracts.py`).
+3. **Contract changes** were all new optional fields (see `backend/app/contracts.py`). The newest is `min_gain_pts`: how many points of on-time chance an aircraft must add before the app suggests it (default 2, set on the case form).
+4. **What the replay test says about the forecaster in decisions.** At the default setting the app beats the old "weather right now" rule on on-time chance, but it does so by sending more aircraft. At the setting where both send about as often, the test cannot tell them apart. The Evidence tab and the README say this plainly; the pitch should too.
 
 ---
 
