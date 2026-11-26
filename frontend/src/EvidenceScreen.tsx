@@ -222,7 +222,7 @@ function ReplayDetail({ e2 }: { e2: { summary: Record<string, ReplayGroup>; weat
           <h4>How eager should the app be to send an aircraft?</h4>
           <p className="muted">
             The case screen has one setting: how much on-time chance an aircraft must add before the app suggests
-            it. These are the same {e2.summary.active_weather_hours.cases} storm-hour cases, decided again at each
+            it. These are the same {e2.summary.active_weather_hours.cases.toLocaleString()} storm-hour cases, decided again at each
             setting. The default was fixed before this test and was not tuned on it. The last two columns are the
             difference from the old rule on the same cases, with the range it could fall in if the cases were
             drawn again (95%). A range that includes 0 means this test cannot tell the two apart.

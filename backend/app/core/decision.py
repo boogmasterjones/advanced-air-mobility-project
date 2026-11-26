@@ -84,14 +84,15 @@ def _blocked(name: str, status: str, reasons: list[str], ids: list[str]) -> Opti
                   range_min=None, reasons=reasons, fact_ids=ids)
 
 
-def evaluate(*, origin: dict, dest: dict, deadline_min: float, local_hour: int,
+def evaluate(*, origin: dict, dest: dict, deadline_min: float, local_hour: float,
              p_weather: float | None, weather_reasons: list[str], ledger: Ledger,
              road: roads.Route | None = None, base: dict | None = None,
              wind: energy.Wind | None = None, temp_c: float | None = None,
              aircraft: str = "air_taxi_a", seed: int = 7, weekday: bool = True) -> list[Option]:
     """p_weather: chance the weather stays flyable for the flight, or None when unknown.
     base: where the aircraft starts (dict with name, lat, lon); None means it is already
-    at the pick-up pad. local_hour and weekday decide whether the rush-hour slowdown applies."""
+    at the pick-up pad. local_hour is the local clock time of the request (14.5 is
+    2:30 p.m.); with weekday it decides how much of the drive falls in rush hour."""
     rng = np.random.default_rng(seed)
     prof = profiles()
     ground, air = prof["ground_ambulance"], prof[aircraft]
@@ -103,8 +104,15 @@ def evaluate(*, origin: dict, dest: dict, deadline_min: float, local_hour: int,
                         confidence=road.confidence, fetched_at=road.fetched_at)
     f_drive = ledger.add("Drive time with clear roads", road.minutes, unit="min", source=road.source,
                          confidence=road.confidence, fetched_at=road.fetched_at)
-    congestion, why_congestion = slowdown.factor(origin, dest, road.geometry, local_hour, weekday)
-    f_cong = ledger.add(f"Rush-hour multiplier on the drive time at {local_hour:02d}:00 ({why_congestion})", congestion,
+    # The ambulance drives after it has reached the sending hospital and loaded, not at the
+    # moment of the call, so that is the clock time the peak hours are checked against.
+    drive_start = (local_hour + (_v(ground, "dispatch_delay_min_median") + _v(ground, "load_min_median")) / 60) % 24
+    hh, mm = divmod(round(drive_start * 60) % 1440, 60)
+    clock = f"{hh % 12 or 12}:{mm:02d} {'a.m.' if hh < 12 else 'p.m.'}"
+    congestion, why_congestion = slowdown.factor(origin, dest, road.geometry, drive_start, weekday,
+                                                 drive_min=road.minutes)
+    f_cong = ledger.add(f"Rush-hour multiplier on the drive time, for a drive starting about {clock} "
+                        f"({why_congestion})", congestion,
                         source="Urban Mobility Report 2025 travel time index by metro area; metro boundaries "
                                "are our assumption; no live traffic (data/congestion.json)",
                         confidence="estimate")
@@ -210,9 +218,9 @@ def evaluate(*, origin: dict, dest: dict, deadline_min: float, local_hour: int,
         unit="min", source="always-an-out check (alternates.py): still air, lowest starting charge, reserve kept",
         confidence="computed"))
     air_reasons.append(
-        f"a landing place stays within reach for the whole flight (at least {round(out['min_margin_min'])} min of energy to spare)"
+        f"in still air, a landing place stays within reach for the whole flight (at least {round(out['min_margin_min'])} min of energy to spare)"
         if out["always_reachable"] else
-        f"around mile {round(out['worst_at_mile'])} of the flight, no landing place is within reach without using the reserve")
+        f"around mile {round(out['worst_at_mile'])} of the flight, no landing place is within reach without using the reserve, even in still air")
     late_min = round(float(np.median(late)))
     air_steps = [_step("wait", "Call to lift-off at the base", _v(air, "launch_delay_min_median"))]
     if base is not None:

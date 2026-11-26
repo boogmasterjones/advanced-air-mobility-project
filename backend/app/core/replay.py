@@ -29,6 +29,11 @@ def hindsight(built: Built, origin: dict, dest: dict, deadline_min: int, flew: b
 
 
 def actual_weather(built: Built) -> bool | None:
+    """Did the airports stay flyable for the flight? None when that cannot be known: an
+    hour is missing, or a pad had no station near enough, in which case a far-away
+    airport's weather must not be used to score the app for keeping to its own rule."""
+    if not built.station_in_reach:
+        return None
     results = [history.actual_flyable(st["icao"], built.flight_start, built.flight_end)
                for st in built.stations]
     if any(r is False for r in results):

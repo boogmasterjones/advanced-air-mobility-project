@@ -9,15 +9,22 @@ const ZONE = "America/New_York";
 // iso: the exact moment of a preset case (it may not be on the hour); the form shows the hour it falls in.
 type Preset = { label: string; date: string; hour: number; origin: string; dest: string; deadline: number; iso?: string };
 
-/** Florida wall-clock time -> the matching UTC instant (handles daylight saving). */
-function floridaToUtc(date: string, hour: number): Date {
-  const guess = new Date(`${date}T${String(hour).padStart(2, "0")}:00:00Z`);
+/** How far Florida's clock is from UTC at one instant, in milliseconds (negative: behind). */
+function floridaOffset(at: number): number {
   const parts = new Intl.DateTimeFormat("en-US", {
     timeZone: ZONE, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit",
-  }).formatToParts(guess);
+  }).formatToParts(new Date(at));
   const get = (type: string) => Number(parts.find((p) => p.type === type)?.value);
-  const shown = Date.UTC(get("year"), get("month") - 1, get("day"), get("hour"), get("minute"));
-  return new Date(guess.getTime() - (shown - guess.getTime()));
+  return Date.UTC(get("year"), get("month") - 1, get("day"), get("hour"), get("minute")) - at;
+}
+
+/** Florida wall-clock time -> the matching UTC instant. The offset is looked up twice: the
+ * first guess can sit on the other side of a clock change (the mornings of the two
+ * daylight-saving switches), and the second pass uses the offset at the real instant. */
+function floridaToUtc(date: string, hour: number): Date {
+  const wall = new Date(`${date}T${String(hour).padStart(2, "0")}:00:00Z`).getTime();
+  const first = wall - floridaOffset(wall);
+  return new Date(wall - floridaOffset(first));
 }
 
 function floridaParts(iso: string): { date: string; hour: number } {
@@ -63,7 +70,9 @@ export default function TimeMachine({ facilities, active }: { facilities: Facili
   }, [active, loaded]);
 
   const span = useMemo(() => (range?.first && range.last
-    ? { min: floridaParts(range.first).date, max: floridaParts(range.last).date } : null), [range]);
+    // The server needs 6 hours of weather before a replay and 4 hours after it.
+    ? { min: floridaParts(new Date(Date.parse(range.first) + 6 * 3600e3).toISOString()).date,
+        max: floridaParts(new Date(Date.parse(range.last) - 4 * 3600e3).toISOString()).date } : null), [range]);
 
   async function run(p?: Preset) {
     const q = p ?? { date, hour, origin: originId, dest: destId, deadline };
@@ -145,7 +154,7 @@ export default function TimeMachine({ facilities, active }: { facilities: Facili
             <div>
               <h2>What actually happened</h2>
               {replay.actual_flyable === null ? (
-                <p className="notice">The weather record after this moment has gaps, so we cannot score this one.</p>
+                <p className="notice">What really happened cannot be known for this trip: the weather record after this moment has gaps, or no weather station is close enough to one of the pads. So this one is not scored.</p>
               ) : (
                 <>
                   <p className={replay.actual_flyable ? "outcome good" : "outcome bad"}>

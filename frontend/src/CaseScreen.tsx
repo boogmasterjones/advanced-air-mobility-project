@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   STRATEGY_LABEL, evaluateCase, facilityLabel, getBrief, niceName, placeName, readRequest,
   type Brief, type CaseResult, type Facility, type IntakeResult, type Match, type Strategy,
@@ -57,6 +57,7 @@ export default function CaseScreen({ facilities }: { facilities: Facility[] }) {
   const [decisionError, setDecisionError] = useState("");
   const [saved, setSaved] = useState(false); // demo mode: saved weather instead of the live feed
   const [minGain, setMinGain] = useState(DEFAULT_GAIN);
+  const runId = useRef(0); // a slow brief from an earlier Compare must not land under a newer answer
 
   const byId = useMemo(() => Object.fromEntries(facilities.map((f) => [f.faa_id, f])), [facilities]);
   const stale = result !== null &&
@@ -86,9 +87,14 @@ export default function CaseScreen({ facilities }: { facilities: Facility[] }) {
       const out = await evaluateCase({ origin_id: originId, dest_id: destId, deadline_min: deadline, category,
                                        ...(saved ? { as_of: SAVED_MOMENT } : {}),
                                        ...(minGain !== DEFAULT_GAIN ? { min_gain_pts: minGain } : {}) });
+      const id = ++runId.current;
+      const current = () => runId.current === id;
       setResult(out); setAsked(deadline); setOverride(out.recommended);
       setBriefBusy(true);
-      getBrief(out).then(setBrief).catch((e: Error) => setBriefError(e.message)).finally(() => setBriefBusy(false));
+      getBrief(out)
+        .then((b) => { if (current()) setBrief(b); })
+        .catch((e: Error) => { if (current()) setBriefError(e.message); })
+        .finally(() => { if (current()) setBriefBusy(false); });
     } catch (e) {
       setError((e as Error).message); setResult(null);
     } finally {
@@ -201,7 +207,8 @@ export default function CaseScreen({ facilities }: { facilities: Facility[] }) {
           {stale && <p className="notice">The form changed. Press “Compare options” to update the answer below.</p>}
           {result.as_of && Date.now() - new Date(result.as_of).getTime() > 6 * 3600 * 1000 && (
             <p className="notice"><strong>Demo mode.</strong> This answer uses saved weather from{" "}
-              {new Date(result.as_of).toLocaleString(undefined, { dateStyle: "long", timeStyle: "short" })}, not today's weather.</p>
+              {new Date(result.as_of).toLocaleString(undefined, { dateStyle: "long", timeStyle: "short", timeZone: "America/New_York" })}{" "}
+              Florida time, not today's weather.</p>
           )}
           <h2>
             Suggested: {STRATEGY_LABEL[result.recommended]}

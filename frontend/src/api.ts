@@ -148,7 +148,7 @@ export const STRATEGY_LABEL: Record<Strategy, string> = {
 
 export const STATUS_LABEL: Record<Option["status"], string> = {
   OK: "Numbers available",
-  UNKNOWN: "Unknown: weather data missing or old",
+  UNKNOWN: "Unknown: weather data missing, old or too far away",
   NOT_AVAILABLE: "Not available for this trip",
 };
 

@@ -28,6 +28,7 @@ export default function MapView({ origin, dest, map }: { origin?: Facility; dest
   const ref = useRef<HTMLDivElement>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const markers = useRef<maplibregl.Marker[]>([]);
+  const latestDraw = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     if (!ref.current || mapRef.current) return;
@@ -85,7 +86,10 @@ export default function MapView({ origin, dest, map }: { origin?: Facility; dest
           { padding: 60, maxZoom: 11, duration: 400 });
       }
     };
-    if (m.isStyleLoaded()) draw(); else m.once("load", draw);
+    // "load" fires only once per map. While tiles or a line are still loading the style
+    // reports not loaded, so wait for the map to go idle and then draw the newest request.
+    latestDraw.current = draw;
+    if (m.isStyleLoaded()) draw(); else m.once("idle", () => latestDraw.current?.());
   }, [origin, dest, map]);
 
   return (
@@ -97,7 +101,7 @@ export default function MapView({ origin, dest, map }: { origin?: Facility; dest
         {map && (map.landing_places?.length ?? 0) > 0 && (
           <span><i className="swatch ring" style={{ borderColor: AIR }} /> Landing places along the way
             {map.min_margin_min != null && (map.min_margin_min >= 0
-              ? <> (always within reach, at least {Math.round(map.min_margin_min)} min of energy to spare)</>
+              ? <> (in still air, always within reach, at least {Math.round(map.min_margin_min)} min of energy to spare)</>
               : <> (with the lowest starting charge, {Math.round(-map.min_margin_min)} min short of the reserve at the worst point)</>)}</span>
         )}
       </p>

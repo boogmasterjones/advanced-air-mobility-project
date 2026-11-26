@@ -144,10 +144,26 @@ def test_llm_failure_falls_back_to_the_parser_and_flags_everything(monkeypatch):
     assert text is None and "fallback" in used
 
 
-def test_unknown_provider_is_an_error(monkeypatch):
+def test_unknown_provider_falls_back_to_offline_and_says_so(monkeypatch):
+    """A typo in LLM_PROVIDER must not take the intake screen down during a demo."""
     monkeypatch.setenv("LLM_PROVIDER", "mystery")
-    with pytest.raises(ValueError):
-        provider.intake("anything")
+    result, used = provider.intake("Trauma from Tampa General Hospital to Lakeland Regional in 1 hour")
+    assert result.deadline_min == 60 and "offline" in used and "mystery" in used
+    text, used = provider.brief_text("F1 | Deadline | 60 min")
+    assert text is None and "offline" in used and "mystery" in used
+    assert client.post("/api/intake", json={"text": "Stroke patient to Tampa General within 2 hours"}).status_code == 200
+
+
+def test_odd_text_and_oversized_cases_do_not_crash(case):
+    # Half of a surrogate pair, written as a JSON escape the way a broken client would send it.
+    half_pair = client.post("/api/intake", headers={"content-type": "application/json"},
+                            content=rb'{"text": "from \ud800 hospital to Tampa General within 2 hours"}')
+    assert half_pair.status_code == 422 and half_pair.json()["detail"][0]["loc"] == ["body", "text"]
+    assert "hospital" not in half_pair.text                      # the input is not echoed back
+    assert client.post("/api/cases/evaluate", json={"origin_id": 5}).status_code == 422
+    too_many = case | {"facts": [case["facts"][0] | {"id": f"F{i}"} for i in range(1, 400)]}
+    assert client.post("/api/brief", json={"case": too_many}).status_code == 422
+    assert client.post("/api/brief", json={"case": case}).status_code == 200
 
 
 # ---- brief and verifier ---------------------------------------------------------------

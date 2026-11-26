@@ -21,8 +21,15 @@ The default (2 points) was fixed before the test year was first scored and is no
 by these results; the table shows a hospital what a stricter setting would cost and save.
 
 Run from backend/:
-    python -m eval_engine.replay_eval            # 400 cases
+    python -m eval_engine.replay_eval            # 2,000 cases, about 15 minutes
     python -m eval_engine.replay_eval --cases 100
+
+The test first ran with 400 cases (Nov 22). At the setting where the app sends an aircraft
+as often as the old rule, 200 storm-hour cases were too few to tell the two apart, so on
+Nov 26 it was enlarged to 2,000 with the same seed. Engine fixes made the same day changed
+which cases are valid, so the 400-case numbers of Nov 22 are not a subset of this run; they
+are in the git history. `summary_first_400_cases` in the result file summarizes the first
+400 cases of the current run, to show what a test of that size can and cannot tell apart.
 Writes eval/results/e2.json and docs/demo_days.md.
 """
 from __future__ import annotations
@@ -180,14 +187,17 @@ def demo_days(cases: list[dict], path) -> list[dict]:
       saw it coming   the sky was fine at decision time, the old rule would have launched,
                       the app kept to ground, and the weather then closed
       saw it clearing the weather was bad at decision time, the old rule kept to ground,
-                      the app sent the aircraft as well, and the flight got through"""
+                      the forecaster gave at least an even chance that it would hold, the
+                      app sent the aircraft as well, and the flight got through
+    A case only counts if the forecast itself pointed the right way. An aircraft the app
+    sent on a low chance that happened to get through is luck, not foresight."""
     def kind(c) -> str | None:
         if c["forecast_chance_pct"] is None:
             return None  # the app had no weather to forecast from: nothing to show off
         ours, rule = c["policies"]["ours"]["choice"], c["policies"]["weather_now"]["choice"]
-        if not c["actual_flyable"] and ours == "ground_only" and rule != "ground_only":
+        if not c["actual_flyable"] and ours == "ground_only" and rule != "ground_only" and c["forecast_chance_pct"] < 50:
             return "saw it coming"
-        if c["actual_flyable"] and ours != "ground_only" and rule == "ground_only":
+        if c["actual_flyable"] and ours != "ground_only" and rule == "ground_only" and c["forecast_chance_pct"] >= 50:
             return "saw it clearing"
         return None
 
@@ -237,9 +247,23 @@ def demo_days(cases: list[dict], path) -> list[dict]:
     return picks
 
 
+def write_results(out: dict, cases: list[dict]) -> None:
+    """Per case, only the choice at each setting is kept (the scores are in the summary),
+    and each case is one line so 2,000 of them stay readable in a diff."""
+    def slim(c: dict) -> dict:
+        return {**c, "settings": {pts: row["choice"] if isinstance(row, dict) else row
+                                  for pts, row in c["settings"].items()}}
+    body = json.dumps(out, indent=1)
+    assert body.endswith("\n}")
+    body = body[:-2] + ',\n "cases": [\n  ' + ",\n  ".join(json.dumps(slim(c)) for c in cases) + "\n ]\n}"
+    json.loads(body)  # still one valid JSON document
+    RESULTS.mkdir(parents=True, exist_ok=True)
+    (RESULTS / "e2.json").write_text(body + "\n", encoding="utf-8")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--cases", type=int, default=400)
+    ap.add_argument("--cases", type=int, default=2000)
     ap.add_argument("--seed", type=int, default=2024)
     args = ap.parse_args()
     span = history.available_range()
@@ -271,6 +295,8 @@ def main() -> int:
 
     every = groups["random_hours"] + groups["active_weather_hours"]
     summary = {name: summarize(cases, args.seed) for name, cases in groups.items() if cases}
+    # What a 400-case test would have shown: the first 200 cases of each group.
+    first_400 = {name: summarize(cases[:200], args.seed) for name, cases in groups.items() if len(cases) > 200}
     picks = demo_days(every, DOCS / "demo_days.md")
     active = summary.get("active_weather_hours", {}).get("policies", {})
     calm = summary.get("random_hours", {}).get("policies", {})
@@ -286,10 +312,9 @@ def main() -> int:
         "id": "E2", "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "weather_year": span[0].year, "seed": args.seed, "forecaster": forecaster.model_name(),
         "summary": summary,
+        "summary_first_400_cases": first_400,
         "weather_chance_check": weather_calibration(every),
         "demo_cases": picks,
-        # Per case, only the choice at each setting is kept; the scores are in the summary.
-        "cases": [{**c, "settings": {pts: row["choice"] for pts, row in c["settings"].items()}} for c in every],
         "how_to_read": "regret_min: minutes lost against the fastest choice under the weather that really "
                        "happened. aircraft_sent_for_nothing: an aircraft was sent and the weather then closed. "
                        "always_both loses no minutes by construction but sends an aircraft every time. "
@@ -315,8 +340,7 @@ def main() -> int:
              "note": f"{summary.get('random_hours', {}).get('cases', 0)} cases at random hours of the year. {note}"},
         ],
     }
-    RESULTS.mkdir(parents=True, exist_ok=True)
-    (RESULTS / "e2.json").write_text(json.dumps(out, indent=1) + "\n", encoding="utf-8")
+    write_results(out, every)
     for name, s in summary.items():
         print(f"{name}: {s['cases']} cases, weather stayed flyable in {s['weather_stayed_flyable']:.0%}")
         print(f"  {'policy':14} {'min lost':>9} {'on time':>8} {'air sent':>9} {'for nothing':>12}")

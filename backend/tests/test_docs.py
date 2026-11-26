@@ -77,3 +77,34 @@ def test_no_secret_looking_strings_in_tracked_text():
                     and "node_modules" not in path.parts:
                 assert not pattern.search(path.read_text(encoding="utf-8", errors="ignore")), path
     assert not (REPO / ".env").exists() or ".env" in (REPO / ".gitignore").read_text()
+
+
+def test_readme_claims_about_the_replay_test_match_its_result_file():
+    """The sentences under the evidence table quote E2. They must be the numbers in the file."""
+    readme = (REPO / "README.md").read_text(encoding="utf-8")
+    e2 = json.loads((REPO / "eval" / "results" / "e2.json").read_text(encoding="utf-8"))
+    act = e2["summary"]["active_weather_hours"]
+    ours, rule, at_10 = act["policies"]["ours"], act["policies"]["weather_now"], act["settings"]["10"]
+    gain, gain_10 = act["settings"]["2"]["vs_old_rule"], at_10["vs_old_rule"]
+    bands = {row["app_said"]: row["stayed_flyable_pct"] for row in e2["weather_chance_check"]}
+
+    def pc(share: float) -> str:
+        return f"{share * 100:.1f}%"
+
+    for claim in (
+            f"in {act['cases']:,} storm-hour cases",
+            f"is on time {gain['on_time_pts']:.1f} points more often",
+            f"(95% range {gain['on_time_pts_95'][0]:.1f} to {gain['on_time_pts_95'][1]:.1f})",
+            f"loses {-gain['minutes_lost']:.1f} fewer minutes",
+            f"({pc(ours['aircraft_sent'])} of cases against {pc(rule['aircraft_sent'])})",
+            f"({pc(ours['aircraft_sent_for_nothing'])} against {pc(rule['aircraft_sent_for_nothing'])})",
+            f"about as often as the old rule ({pc(at_10['aircraft_sent'])})",
+            f"still on time {gain_10['on_time_pts']:.1f} points more often "
+            f"(range {gain_10['on_time_pts_95'][0]:.1f} to {gain_10['on_time_pts_95'][1]:.1f})",
+            f"enlarged to {len(e2['cases']):,} cases",
+            f"the weather held {bands['70 to 85%']:.0f}% of the time",
+            f"it said 85 to 95%, {bands['85 to 95%']:.0f}%"):
+        assert claim in readme, f"README no longer matches eval/results/e2.json: {claim!r}"
+    # The honest reading of those numbers, so the prose cannot drift into a stronger claim.
+    assert gain_10["on_time_pts_95"][0] > 0, "at equal launch rates the app is no longer ahead: rewrite the README"
+    assert ours["aircraft_sent_for_nothing"] > rule["aircraft_sent_for_nothing"], "the trade-off sentence is out of date"

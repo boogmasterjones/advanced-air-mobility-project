@@ -12,9 +12,12 @@ export function formatValue(f: Fact): string {
   return `${f.value}${f.unit === "%" ? "%" : f.unit ? ` ${f.unit}` : ""}`;
 }
 
+/** Always Florida (Eastern) time with its label, so a viewer in another time zone reads the
+ * same clock as the headers that say "Florida time". */
 export function formatTime(iso: string): string {
   return new Date(iso).toLocaleString(undefined, {
     month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit",
+    timeZone: "America/New_York", timeZoneName: "short",
   });
 }
 

@@ -8,6 +8,7 @@
   "areas": [
     {"name": "Miami", "index": 1.45, "lat": 25.77, "lon": -80.19, "radius_mi": 18},
     {"name": "Fort Lauderdale (Miami urban area)", "index": 1.45, "lat": 26.12, "lon": -80.14, "radius_mi": 14},
+    {"name": "Boca Raton and Delray Beach (Miami urban area)", "index": 1.45, "lat": 26.42, "lon": -80.1, "radius_mi": 9},
     {"name": "West Palm Beach (Miami urban area)", "index": 1.45, "lat": 26.71, "lon": -80.06, "radius_mi": 14},
     {"name": "Tampa", "index": 1.29, "lat": 27.95, "lon": -82.46, "radius_mi": 20},
     {"name": "St. Petersburg (Tampa urban area)", "index": 1.29, "lat": 27.77, "lon": -82.64, "radius_mi": 12},

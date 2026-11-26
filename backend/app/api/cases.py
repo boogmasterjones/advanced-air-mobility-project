@@ -60,7 +60,7 @@ def _time(text: str) -> datetime:
         when = datetime.fromisoformat(text.replace("Z", "+00:00"))
     except ValueError:
         raise HTTPException(422, "Time must look like 2024-07-15T19:00Z") from None
-    return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+    return (when if when.tzinfo else when.replace(tzinfo=timezone.utc)).astimezone(timezone.utc)
 
 
 def _gain(points: float | None) -> float | None:

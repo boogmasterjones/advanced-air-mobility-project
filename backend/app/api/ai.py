@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 
 from ..contracts import BriefIn, BriefOut, EvalMetric, EvidenceOut, IntakeIn, IntakeOut
 from ..core.geo import DATA_DIR
@@ -14,6 +14,7 @@ from ..llm import match, provider
 router = APIRouter(prefix="/api")
 RESULTS_DIR = DATA_DIR.parent / "eval" / "results"
 BULKY = {"cases", "metrics"}  # per-case rows stay in the files; the screen needs the summaries
+MAX_BRIEF_FACTS = 200  # a real case has about 40; more than this is not a case from this app
 
 # What each evidence number is, shown even before its eval has been run.
 PLANNED = {
@@ -40,6 +41,8 @@ def intake(body: IntakeIn):
 
 @router.post("/brief", response_model=BriefOut)
 def brief(body: BriefIn):
+    if len(body.case.facts) > MAX_BRIEF_FACTS:
+        raise HTTPException(422, f"A case has at most {MAX_BRIEF_FACTS} facts")
     return brief_writer.make_brief(body.case)
 
 

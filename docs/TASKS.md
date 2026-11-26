@@ -21,7 +21,8 @@ Things to decide together:
 1. **LLM provider and key** (B0). Nothing LLM-related has been tested live.
 2. **Realistic delays changed the picture.** With published transfer delays (RESEARCH.md section 12), a 60 or 90 minute deadline is rarely met by any option. The form now defaults to 120 minutes.
 3. **Contract changes** were all new optional fields (see `backend/app/contracts.py`). The newest is `min_gain_pts`: how many points of on-time chance an aircraft must add before the app suggests it (default 2, set on the case form).
-4. **What the replay test says about the forecaster in decisions.** At the default setting the app beats the old "weather right now" rule on on-time chance, but it does so by sending more aircraft. At the setting where both send about as often, the test cannot tell them apart. The Evidence tab and the README say this plainly; the pitch should too.
+4. **What the replay test says about the forecaster in decisions.** The test now has 2,000 cases (it was 400). At the default setting the app is on time about 2 points more often than the old "weather right now" rule in storm hours, but it sends more aircraft and wastes more launches. At 10 points it sends about as often as the old rule and is still about 1 point ahead. The gain is real but small; the Evidence tab and the README say this plainly, and the pitch should too.
+5. **A code review on Nov 26 found safety gaps that are now fixed**: a drop-off pad far from the shared weather station was not marked Unknown, an unreadable newest weather report was silently replaced by an older one, and rush hour was judged at the time of the call instead of the drive. Tests cover each.
 
 ---
 

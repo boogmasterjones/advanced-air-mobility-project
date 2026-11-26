@@ -85,6 +85,42 @@ def test_a_storm_report_without_visibility_is_not_ignored(monkeypatch):
     assert any(f["label"].startswith("Thunderstorm reported") for f in out["facts"])
 
 
+def test_a_newest_report_that_cannot_be_read_is_not_replaced_by_an_older_one(monkeypatch):
+    """The newest report's wind is garbled (it may be the gust that closes the pad). The
+    hour-old report before it looks fine, and must not be shown as the current weather."""
+    def fetch(stations, hours=8, timeout=15.0):
+        reports = fake_reports()(stations)
+        for station_reports in reports.values():
+            station_reports[-1].wind_kt = station_reports[-1].gust_kt = station_reports[-1].wind_dir = None
+        return reports
+    monkeypatch.setattr(weather, "fetch_history", fetch)
+    out = client.post("/api/cases/evaluate", json=CASE).json()
+    by = {o["strategy"]: o for o in out["options"]}
+    assert by["air_only"]["status"] == "UNKNOWN" and out["recommended"] == "ground_only"
+    assert any("no readable wind" in r for r in by["air_only"]["reasons"])
+    assert not any(f["label"].startswith("Chance") and "stays flyable" in f["label"] for f in out["facts"])
+
+
+def test_one_airport_for_both_ends_must_still_be_near_the_drop_off():
+    """Panama City to Port St. Joe: the same airport is nearest to both pads, 16 mi from
+    one and about 50 from the other. Either direction, the far pad makes the air options
+    Unknown, and the Time Machine does not score the app with that far-away weather."""
+    for origin, dest in (("8FL4", "8FA5"), ("8FA5", "8FL4")):
+        out = client.get("/api/replay", params={"date": "2024-07-15T19:00Z", "origin_id": origin,
+                                                "dest_id": dest, "deadline_min": 150}).json()
+        by = {o["strategy"]: o for o in out["then"]["options"]}
+        assert by["air_only"]["status"] == "UNKNOWN" and out["then"]["recommended"] == "ground_only", (origin, dest)
+        assert any("too far to rely on" in r for r in by["air_only"]["reasons"])
+        assert out["actual_flyable"] is None and out["regret_min"] is None and out["actual_options"] is None
+
+
+def test_the_same_moment_gives_the_same_answer_in_any_time_offset():
+    asked = [client.post("/api/cases/evaluate", json=CASE | {"deadline_min": 150, "as_of": as_of}).json()
+             for as_of in ("2024-07-15T19:00:00Z", "2024-07-15T15:00:00-04:00", "2024-07-16T00:30:00+05:30")]
+    assert asked[0] == asked[1] == asked[2] and asked[0]["as_of"].startswith("2024-07-15T19:00:00")
+    assert all(f["issued_at"].endswith("+00:00") for f in asked[1]["forecasts"])
+
+
 def test_silent_nearest_airport_falls_back_to_the_next_one(monkeypatch):
     from app.core.geo import heliports, stations_near
     pad = heliports()["48FD"]
