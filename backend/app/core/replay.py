@@ -29,6 +29,11 @@ def hindsight(built: Built, origin: dict, dest: dict, deadline_min: int, flew: b
 
 
 def actual_weather(built: Built) -> bool | None:
+    """Did the airports stay flyable for the flight? None when that cannot be known: an
+    hour is missing, or a pad had no station near enough, in which case a far-away
+    airport's weather must not be used to score the app for keeping to its own rule."""
+    if not built.station_in_reach:
+        return None
     results = [history.actual_flyable(st["icao"], built.flight_start, built.flight_end)
                for st in built.stations]
     if any(r is False for r in results):
@@ -48,10 +53,11 @@ def score(recommended: str, truth: list[decision.Option]) -> dict:
     }
 
 
-def replay(*, origin: dict, dest: dict, deadline_min: int, as_of: datetime) -> dict:
+def replay(*, origin: dict, dest: dict, deadline_min: int, as_of: datetime,
+           min_gain: float | None = None) -> dict:
     """Returns the fields of contracts.ReplayOut as a dict."""
     built = build_case(origin=origin, dest=dest, deadline_min=deadline_min, now=as_of,
-                       source=history.ArchiveWeather())
+                       source=history.ArchiveWeather(), min_gain=min_gain)
     flew = actual_weather(built)
     out = {"as_of": built.out["as_of"], "then": built.out, "actual_flyable": flew,
            "actual_best_strategy": None, "regret_min": None, "regret_chance": None, "actual_options": None}

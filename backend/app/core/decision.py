@@ -26,6 +26,10 @@ from .ledger import Ledger
 
 N_DRAWS = 2000
 CLOSE_CALL = 0.02  # options within 2 points of the best count as tied
+# The same number read as a policy: an aircraft is suggested only when it adds more than
+# this much on-time chance over ground alone. A hospital can raise it (see `min_gain` in
+# recommend); eval_engine/replay_eval.py reports what each setting costs and saves.
+MAX_MIN_GAIN = 0.30
 SPREAD = 0.4       # log-scale spread of time spent waiting and at the sending hospital
 
 # The order used to break close calls: ground alone first, then air with the ambulance
@@ -80,14 +84,15 @@ def _blocked(name: str, status: str, reasons: list[str], ids: list[str]) -> Opti
                   range_min=None, reasons=reasons, fact_ids=ids)
 
 
-def evaluate(*, origin: dict, dest: dict, deadline_min: float, local_hour: int,
+def evaluate(*, origin: dict, dest: dict, deadline_min: float, local_hour: float,
              p_weather: float | None, weather_reasons: list[str], ledger: Ledger,
              road: roads.Route | None = None, base: dict | None = None,
              wind: energy.Wind | None = None, temp_c: float | None = None,
              aircraft: str = "air_taxi_a", seed: int = 7, weekday: bool = True) -> list[Option]:
     """p_weather: chance the weather stays flyable for the flight, or None when unknown.
     base: where the aircraft starts (dict with name, lat, lon); None means it is already
-    at the pick-up pad. local_hour and weekday decide whether the rush-hour slowdown applies."""
+    at the pick-up pad. local_hour is the local clock time of the request (14.5 is
+    2:30 p.m.); with weekday it decides how much of the drive falls in rush hour."""
     rng = np.random.default_rng(seed)
     prof = profiles()
     ground, air = prof["ground_ambulance"], prof[aircraft]
@@ -99,8 +104,15 @@ def evaluate(*, origin: dict, dest: dict, deadline_min: float, local_hour: int,
                         confidence=road.confidence, fetched_at=road.fetched_at)
     f_drive = ledger.add("Drive time with clear roads", road.minutes, unit="min", source=road.source,
                          confidence=road.confidence, fetched_at=road.fetched_at)
-    congestion, why_congestion = slowdown.factor(origin, dest, road.geometry, local_hour, weekday)
-    f_cong = ledger.add(f"Rush-hour multiplier on the drive time at {local_hour:02d}:00 ({why_congestion})", congestion,
+    # The ambulance drives after it has reached the sending hospital and loaded, not at the
+    # moment of the call, so that is the clock time the peak hours are checked against.
+    drive_start = (local_hour + (_v(ground, "dispatch_delay_min_median") + _v(ground, "load_min_median")) / 60) % 24
+    hh, mm = divmod(round(drive_start * 60) % 1440, 60)
+    clock = f"{hh % 12 or 12}:{mm:02d} {'a.m.' if hh < 12 else 'p.m.'}"
+    congestion, why_congestion = slowdown.factor(origin, dest, road.geometry, drive_start, weekday,
+                                                 drive_min=road.minutes)
+    f_cong = ledger.add(f"Rush-hour multiplier on the drive time, for a drive starting about {clock} "
+                        f"({why_congestion})", congestion,
                         source="Urban Mobility Report 2025 travel time index by metro area; metro boundaries "
                                "are our assumption; no live traffic (data/congestion.json)",
                         confidence="estimate")
@@ -206,9 +218,9 @@ def evaluate(*, origin: dict, dest: dict, deadline_min: float, local_hour: int,
         unit="min", source="always-an-out check (alternates.py): still air, lowest starting charge, reserve kept",
         confidence="computed"))
     air_reasons.append(
-        f"a landing place stays within reach for the whole flight (at least {round(out['min_margin_min'])} min of energy to spare)"
+        f"in still air, a landing place stays within reach for the whole flight (at least {round(out['min_margin_min'])} min of energy to spare)"
         if out["always_reachable"] else
-        f"around mile {round(out['worst_at_mile'])} of the flight, no landing place is within reach without using the reserve")
+        f"around mile {round(out['worst_at_mile'])} of the flight, no landing place is within reach without using the reserve, even in still air")
     late_min = round(float(np.median(late)))
     air_steps = [_step("wait", "Call to lift-off at the base", _v(air, "launch_delay_min_median"))]
     if base is not None:
@@ -228,13 +240,15 @@ def evaluate(*, origin: dict, dest: dict, deadline_min: float, local_hour: int,
     return options
 
 
-def recommend(options: list[Option]) -> str:
-    """Best chance of making the deadline. Options within 2 points of the best count as
-    tied, and a tie goes to ground alone, then to air with the ground backup. With no
-    usable numbers at all, ground is the safe default."""
+def recommend(options: list[Option], min_gain: float | None = None) -> str:
+    """Best chance of making the deadline. Options within `min_gain` of the best (2 points
+    unless the hospital sets it higher) count as tied, and a tie goes to ground alone,
+    then to air with the ground backup. With no usable numbers at all, ground is the
+    safe default."""
     usable = [o for o in options if o.status == "OK" and o.p_by_deadline is not None]
     if not usable:
         return "ground_only"
+    gap = CLOSE_CALL if min_gain is None else min(max(min_gain, 0.0), MAX_MIN_GAIN)
     best = max(o.p_by_deadline for o in usable)
-    close = [o for o in usable if o.p_by_deadline >= best - CLOSE_CALL - 1e-9]  # exactly 2 points is a tie
+    close = [o for o in usable if o.p_by_deadline >= best - gap - 1e-9]  # exactly at the gap is a tie
     return min(close, key=lambda o: PREFERENCE.index(o.strategy)).strategy

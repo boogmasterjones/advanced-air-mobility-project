@@ -85,6 +85,42 @@ def test_a_storm_report_without_visibility_is_not_ignored(monkeypatch):
     assert any(f["label"].startswith("Thunderstorm reported") for f in out["facts"])
 
 
+def test_a_newest_report_that_cannot_be_read_is_not_replaced_by_an_older_one(monkeypatch):
+    """The newest report's wind is garbled (it may be the gust that closes the pad). The
+    hour-old report before it looks fine, and must not be shown as the current weather."""
+    def fetch(stations, hours=8, timeout=15.0):
+        reports = fake_reports()(stations)
+        for station_reports in reports.values():
+            station_reports[-1].wind_kt = station_reports[-1].gust_kt = station_reports[-1].wind_dir = None
+        return reports
+    monkeypatch.setattr(weather, "fetch_history", fetch)
+    out = client.post("/api/cases/evaluate", json=CASE).json()
+    by = {o["strategy"]: o for o in out["options"]}
+    assert by["air_only"]["status"] == "UNKNOWN" and out["recommended"] == "ground_only"
+    assert any("no readable wind" in r for r in by["air_only"]["reasons"])
+    assert not any(f["label"].startswith("Chance") and "stays flyable" in f["label"] for f in out["facts"])
+
+
+def test_one_airport_for_both_ends_must_still_be_near_the_drop_off():
+    """Panama City to Port St. Joe: the same airport is nearest to both pads, 16 mi from
+    one and about 50 from the other. Either direction, the far pad makes the air options
+    Unknown, and the Time Machine does not score the app with that far-away weather."""
+    for origin, dest in (("8FL4", "8FA5"), ("8FA5", "8FL4")):
+        out = client.get("/api/replay", params={"date": "2024-07-15T19:00Z", "origin_id": origin,
+                                                "dest_id": dest, "deadline_min": 150}).json()
+        by = {o["strategy"]: o for o in out["then"]["options"]}
+        assert by["air_only"]["status"] == "UNKNOWN" and out["then"]["recommended"] == "ground_only", (origin, dest)
+        assert any("too far to rely on" in r for r in by["air_only"]["reasons"])
+        assert out["actual_flyable"] is None and out["regret_min"] is None and out["actual_options"] is None
+
+
+def test_the_same_moment_gives_the_same_answer_in_any_time_offset():
+    asked = [client.post("/api/cases/evaluate", json=CASE | {"deadline_min": 150, "as_of": as_of}).json()
+             for as_of in ("2024-07-15T19:00:00Z", "2024-07-15T15:00:00-04:00", "2024-07-16T00:30:00+05:30")]
+    assert asked[0] == asked[1] == asked[2] and asked[0]["as_of"].startswith("2024-07-15T19:00:00")
+    assert all(f["issued_at"].endswith("+00:00") for f in asked[1]["forecasts"])
+
+
 def test_silent_nearest_airport_falls_back_to_the_next_one(monkeypatch):
     from app.core.geo import heliports, stations_near
     pad = heliports()["48FD"]
@@ -161,6 +197,29 @@ def test_demo_mode_answers_from_saved_weather_without_the_network():
     assert out["as_of"].startswith("2024-07-15T19:00") and len(out["options"]) == 3
     assert {o["strategy"]: o["status"] for o in out["options"]}["air_only"] == "OK"
     assert all("aviationweather" not in f["source"] for f in out["facts"])
+
+
+def test_the_setting_changes_only_the_suggestion_and_is_on_the_receipts():
+    """`min_gain_pts` is the hospital's policy: how much on-time chance an aircraft must add."""
+    saved = CASE | {"deadline_min": 150, "as_of": "2024-07-15T19:00:00Z"}
+    base = client.post("/api/cases/evaluate", json=saved).json()
+    assert base["min_gain_pts"] == 2
+    by = {o["strategy"]: o["p_by_deadline"] for o in base["options"]}
+    gain = 100 * (max(by["air_only"], by["air_and_ground"]) - by["ground_only"])
+    assert 2 < gain < 30, "pick another saved case: this one cannot show the setting"
+    assert base["recommended"] != "ground_only"
+    strict = client.post("/api/cases/evaluate", json=saved | {"min_gain_pts": 30}).json()
+    assert strict["recommended"] == "ground_only" and strict["min_gain_pts"] == 30
+    assert strict["options"] == base["options"]                      # the numbers do not move, only the pick
+
+    def setting(out):
+        return next(f for f in out["facts"] if f["label"].startswith("On-time chance an aircraft must add"))
+    assert (setting(base)["value"], setting(base)["confidence"]) == (2, "assumption")
+    assert (setting(strict)["value"], setting(strict)["source"]) == (30, "set on the case form")
+    suggested = next(f for f in strict["facts"] if f["label"] == "Option the engine suggests")
+    assert suggested["value"] == "Ground ambulance only"
+    for bad in (-1, 31, "lots"):
+        assert client.post("/api/cases/evaluate", json=saved | {"min_gain_pts": bad}).status_code == 422
 
 
 def test_replay_rejects_times_outside_the_archive():

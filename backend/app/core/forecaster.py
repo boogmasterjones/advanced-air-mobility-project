@@ -113,15 +113,19 @@ def from_history(history: list[HourRecord | None], lat: float, lon: float, t: da
 
 def from_reports(reports: list[Observation], lat: float, lon: float, now: datetime,
                  nearby: list[tuple[float, list[Observation]]] | None = None) -> Forecast | None:
-    """Forecast from raw reports. Anchored at the newest usable report, which must be
-    fresher than the staleness limit; otherwise None (UNKNOWN).
+    """Forecast from raw reports. Anchored at the newest report, which must be readable
+    (wind and visibility present) and fresher than the staleness limit; otherwise None
+    (UNKNOWN). An older report never stands in for a newest one that cannot be read.
     nearby: (miles, reports) for the nearest other airports."""
-    usable = [r for r in reports if report_is_flyable(r) is not None and r.observed_at <= now]
-    if not usable:
+    past = [r for r in reports if r.observed_at <= now]
+    if not past:
         return None
-    newest = max(usable, key=lambda r: r.observed_at)
+    newest = max(past, key=lambda r: r.observed_at)
+    if report_is_flyable(newest) is None:
+        return None
     if now - newest.observed_at > timedelta(minutes=THRESHOLDS["max_obs_age_min"]):
         return None
+    usable = [r for r in past if report_is_flyable(r) is not None]
     t = newest.observed_at
     # Airports report a few minutes apart; allow the neighbors' reports from the same round.
     t_nb = min(now, t + timedelta(minutes=15))

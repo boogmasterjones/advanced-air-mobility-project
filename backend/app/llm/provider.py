@@ -185,8 +185,8 @@ def intake(text: str) -> tuple[IntakeResult, str]:
             result.needs_human_review = sorted(set(result.needs_human_review)
                                                | {"category", "origin_name", "dest_name", "deadline_min"})
             return result, f"offline fallback ({_why(err)})"
-    if name != "offline":
-        raise ValueError(f"Unknown LLM_PROVIDER: {name}")
+    if name != "offline":  # a typo in the setting must not take the screen down
+        return regex_intake(text), f"offline (LLM_PROVIDER '{name[:20]}' is not known)"
     return regex_intake(text), describe("INTAKE")
 
 
@@ -199,5 +199,5 @@ def brief_text(facts_text: str) -> tuple[str | None, str]:
         except Exception as err:
             return None, f"offline fallback ({_why(err)})"
     if name != "offline":
-        raise ValueError(f"Unknown LLM_PROVIDER: {name}")
+        return None, f"offline (LLM_PROVIDER '{name[:20]}' is not known)"
     return None, describe("BRIEF")

@@ -136,6 +136,29 @@ def test_close_calls_go_to_ground_then_to_air_with_ground_backup():
     assert decision.recommend([]) == "ground_only"
 
 
+def test_a_stricter_setting_needs_a_bigger_gain_before_an_aircraft_is_suggested():
+    def opt(name, p):
+        return decision.Option(strategy=name, status="OK", p_by_deadline=p, median_min=30,
+                               range_min=(20, 40), reasons=[], fact_ids=[])
+
+    gain8 = [opt("ground_only", 0.60), opt("air_only", 0.66), opt("air_and_ground", 0.68)]
+    assert decision.recommend(gain8) == decision.recommend(gain8, None) == "air_and_ground"   # default: 2 points
+    assert decision.recommend(gain8, 0.05) == "air_and_ground"
+    assert decision.recommend(gain8, 0.08) == "ground_only"          # exactly at the setting is a tie
+    assert decision.recommend(gain8, 0.10) == "ground_only"
+    assert decision.recommend(gain8, 0.0) == "air_and_ground"
+    assert decision.recommend(gain8, -1) == "air_and_ground"         # nonsense is clamped, never trusted
+    assert decision.recommend(gain8, 5.0) == decision.recommend(gain8, decision.MAX_MIN_GAIN) == "ground_only"
+    # A higher setting can only move the suggestion toward ground, never away from it.
+    order = [decision.PREFERENCE.index(decision.recommend(gain8, g / 100)) for g in range(0, 31)]
+    assert order == sorted(order, reverse=True)
+    # Unknown air options stay out whatever the setting.
+    unknown = [opt("ground_only", 0.10),
+               decision.Option(strategy="air_only", status="UNKNOWN", p_by_deadline=None, median_min=None,
+                               range_min=None, reasons=[], fact_ids=[])]
+    assert decision.recommend(unknown, 0.0) == "ground_only"
+
+
 def test_trip_beyond_range_is_not_available():
     pads = heliports()
     opts = decision.evaluate(origin=pads["61FL"], dest=pads["25FA"], deadline_min=240, local_hour=10,

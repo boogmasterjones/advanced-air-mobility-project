@@ -43,6 +43,7 @@ class StationWeather:
     temp_c: float | None = None
     forecast: forecaster.Forecast | None = None
     source: str = ""
+    problem: str = ""                    # why nothing usable is known, when it is not simply silence
 
 
 class WeatherSource(Protocol):
@@ -62,10 +63,14 @@ class LiveWeather:
 
     def station(self, station: dict, now: datetime) -> StationWeather:
         reports = self.reports.get(station["icao"], [])
-        usable = [r for r in reports if weather.report_is_flyable(r) is not None and r.observed_at <= now]
-        if not usable:
+        past = [r for r in reports if r.observed_at <= now]
+        if not past:
             return StationWeather(source=self.source)
-        o = max(usable, key=lambda r: r.observed_at)
+        o = max(past, key=lambda r: r.observed_at)
+        if weather.report_is_flyable(o) is None:
+            # The newest report has no readable wind or visibility. An older report must not
+            # stand in for it: the part that cannot be read may be the part that matters.
+            return StationWeather(source=self.source, problem="its newest report has no readable wind or visibility")
         return StationWeather(
             observed_at=o.observed_at, visibility_mi=o.visibility_mi, ceiling_ft=o.ceiling_ft,
             wind_kt=o.wind_kt, gust_kt=o.gust_kt, wind_dir=o.wind_dir, thunderstorm=o.thunderstorm,
@@ -114,7 +119,8 @@ STRATEGY_LABEL = {"ground_only": "Ground ambulance only", "air_only": "Air taxi 
                   "air_and_ground": "Air taxi with ground backup"}
 
 
-def _result_facts(ledger: Ledger, options: list[decision.Option], recommended: str, deadline_min: int) -> None:
+def _result_facts(ledger: Ledger, options: list[decision.Option], recommended: str, deadline_min: int,
+                  min_gain: float | None = None) -> None:
     """The engine's results as facts, so the written brief can only quote numbers that
     exist in the ledger. Chances are stored in percent because that is how people say them."""
     src = "decision engine (2,000 simulated outcomes)"
@@ -130,6 +136,11 @@ def _result_facts(ledger: Ledger, options: list[decision.Option], recommended: s
     ledger.add("Option the engine suggests", STRATEGY_LABEL[recommended],
                source="decision rule: best chance by the deadline; close calls go to ground, then to air with ground backup",
                confidence="computed")
+    # The policy behind "close call": how much on-time chance an aircraft has to add.
+    gap = decision.CLOSE_CALL if min_gain is None else min(max(min_gain, 0.0), decision.MAX_MIN_GAIN)
+    ledger.add("On-time chance an aircraft must add before it is suggested", round(gap * 100, 1), unit="points",
+               source="app default" if min_gain is None else "set on the case form",
+               confidence="assumption" if min_gain is None else "reported")
 
 
 @dataclass
@@ -141,15 +152,17 @@ class Built:
     base: dict
     wind: Wind
     temp_c: float | None
-    local_hour: int
+    local_hour: float                # local clock time of the request (14.5 is 2:30 p.m.)
     weekday: bool
     stations: list[dict]
     flight_start: datetime
     flight_end: datetime
+    options: list[decision.Option]   # as the app saw them at the time, for scoring other settings
+    station_in_reach: bool = True    # False: a pad had no weather station near enough to speak for it
 
 
 def build_case(*, origin: dict, dest: dict, deadline_min: int, now: datetime,
-               source: WeatherSource | None = None) -> Built:
+               source: WeatherSource | None = None, min_gain: float | None = None) -> Built:
     ledger = Ledger(now=now)
     pickup_opts = stations_near(origin["lat"], origin["lon"])
     drop_opts = stations_near(dest["lat"], dest["lon"])
@@ -178,13 +191,24 @@ def build_case(*, origin: dict, dest: dict, deadline_min: int, now: datetime,
 
     picked = [(*reporting(pickup_opts, "pick-up"), "pick-up")]
     drop = reporting(drop_opts, "drop-off")
+    in_reach = True
     if drop[0]["icao"] != picked[0][0]["icao"]:
         picked.append((*drop, "drop-off"))
+    elif drop[1] > MAX_STATION_MI:
+        # One airport serves both ends, but it is too far from the drop-off pad to speak for it.
+        in_reach = False
+        reasons.append(f"the nearest weather station to the drop-off pad ({drop[0]['icao']}) is {drop[1]:.0f} mi away, "
+                       f"too far to rely on")
+        weather_ids.append(ledger.add(f"Distance from the drop-off pad to the nearest weather station ({drop[0]['icao']})",
+                                      round(drop[1]), unit="mi", source="computed from FAA coordinates",
+                                      confidence="computed"))
+        chances.append(None)
     ends = [(st, miles, role) for st, miles, _, role in picked]
     pickup_weather = picked[0][2]
     for st, miles, w, role in picked:
         if miles > MAX_STATION_MI:
             # A report from that far away says little about the pad. Unknown, not a guess.
+            in_reach = False
             reasons.append(f"the nearest weather station to the {role} pad ({st['icao']}) is {miles:.0f} mi away, "
                            f"too far to rely on")
             weather_ids.append(ledger.add(f"Distance from the {role} pad to the nearest weather station ({st['icao']})",
@@ -194,7 +218,7 @@ def build_case(*, origin: dict, dest: dict, deadline_min: int, now: datetime,
             continue
         if w.observed_at is None or w.forecast is None:
             age = "" if w.observed_at is None else f" (newest is {(now - w.observed_at).total_seconds() / 60:.0f} min old)"
-            reasons.append(f"{st['icao']}: no fresh weather report{age}")
+            reasons.append(f"{st['icao']}: {w.problem}" if w.problem else f"{st['icao']}: no fresh weather report{age}")
             weather_ids.append(ledger.add(f"Weather report at {st['icao']} ({miles:.0f} mi from {role})",
                                           "UNKNOWN", source=w.source or "no source answered",
                                           confidence="official", fetched_at=w.observed_at))
@@ -222,7 +246,7 @@ def build_case(*, origin: dict, dest: dict, deadline_min: int, now: datetime,
     w0 = pickup_weather or StationWeather()
     wind = Wind(w0.wind_kt, w0.gust_kt, w0.wind_dir)
     local = now.astimezone(local_zone(origin["lon"]))
-    local_hour, weekday = local.hour, local.weekday() < 5
+    local_hour, weekday = local.hour + local.minute / 60, local.weekday() < 5
     options = decision.evaluate(
         origin=origin, dest=dest, deadline_min=deadline_min,
         local_hour=local_hour, weekday=weekday, p_weather=p_weather, weather_reasons=reasons,
@@ -230,8 +254,8 @@ def build_case(*, origin: dict, dest: dict, deadline_min: int, now: datetime,
     for o in options:
         if o.strategy != "ground_only":
             o.fact_ids = o.fact_ids + weather_ids
-    recommended = decision.recommend(options)
-    _result_facts(ledger, options, recommended, deadline_min)
+    recommended = decision.recommend(options, min_gain)
+    _result_facts(ledger, options, recommended, deadline_min, min_gain)
     flying = any(o.strategy == "air_only" and o.status == "OK" for o in options)
     outs = alternates.check(decision.profiles()["air_taxi_a"], origin, dest, base, w0.temp_c) if flying else None
     out = {
@@ -239,6 +263,8 @@ def build_case(*, origin: dict, dest: dict, deadline_min: int, now: datetime,
         "options": [o.model_dump() for o in options], "recommended": recommended,
         "facts": ledger.all(), "decision_owner": DECISION_OWNER,
         "as_of": now.astimezone(timezone.utc).isoformat(timespec="seconds"),
+        "min_gain_pts": round(100 * (decision.CLOSE_CALL if min_gain is None
+                                     else min(max(min_gain, 0.0), decision.MAX_MIN_GAIN)), 1),
         "forecasts": forecasts,
         "map": {"road": road.geometry, "road_is_routed": road.routed,
                 "air_base": base, "air": [[base["lon"], base["lat"]], [origin["lon"], origin["lat"]],
@@ -248,4 +274,5 @@ def build_case(*, origin: dict, dest: dict, deadline_min: int, now: datetime,
                 "min_margin_min": outs["min_margin_min"] if outs else None},
     }
     return Built(out=out, road=road, base=base, wind=wind, temp_c=w0.temp_c, local_hour=local_hour, weekday=weekday,
-                 stations=[st for st, _, _ in ends], flight_start=start, flight_end=end)
+                 stations=[st for st, _, _ in ends], flight_start=start, flight_end=end, options=options,
+                 station_in_reach=in_reach)

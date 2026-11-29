@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import csv
 import gzip
+import threading
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 
@@ -36,9 +37,19 @@ def _record(row: dict) -> HourRecord:
         wind_dir=_float(row["wind_dir"]), n_reports=int(row["n_reports"]))
 
 
-@lru_cache
+_ARCHIVE_LOCK = threading.Lock()
+
+
 def archive() -> dict[str, dict[datetime, HourRecord]]:
-    """station -> {hour end (UTC) -> record}. Empty when no replay file is present."""
+    """station -> {hour end (UTC) -> record}. Empty when no replay file is present.
+    Loading takes seconds and about 150 MB, so two callers must never do it at once
+    (the warm-up thread and the first request can arrive together)."""
+    with _ARCHIVE_LOCK:
+        return _load_archive()
+
+
+@lru_cache
+def _load_archive() -> dict[str, dict[datetime, HourRecord]]:
     out: dict[str, dict[datetime, HourRecord]] = {}
     for path in sorted(REPLAY_DIR.glob("hourly_*.csv.gz")):
         with gzip.open(path, "rt", newline="", encoding="utf-8") as f:

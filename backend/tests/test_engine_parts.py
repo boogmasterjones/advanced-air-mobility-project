@@ -60,7 +60,37 @@ def test_rush_hour_slowdown_follows_the_published_indexes():
     # With a route line the slowdown is weighted by the miles inside the metro area.
     line = [[-80.19, 25.77], [-80.19, 25.90], [-80.60, 26.90], [-81.30, 27.20]]    # leaves Miami early
     mostly_rural, why = congestion.factor(miami, rural, line, 17, True)
-    assert 1.0 < mostly_rural < 1.1 and "Miami" in why
+    assert 1.0 < mostly_rural < 1.2 and "Miami" in why
+    # A long segment is sampled along its length, not judged by its midpoint alone: this one
+    # starts in downtown Miami and ends 60 miles west, so about 18 of its miles are urban.
+    one_segment = [[-80.19, 25.77], [-81.15, 25.77]]
+    assert 1.10 < congestion.peak_index_for_route(miami, rural, one_segment)[0] < 1.17
+    # South Palm Beach County is part of the Miami urban area (Delray Medical Center).
+    assert congestion.index_at(26.44, -80.13)[0] == 1.45
+
+
+def test_rush_hour_is_judged_at_the_time_of_the_drive_not_of_the_call():
+    from app.core import congestion
+    assert congestion.peak_share(15.0, 30, True) == 1.0 and congestion.peak_share(13.0, 30, True) == 0.0
+    assert congestion.peak_share(14.5, 60, True) == 0.5              # half of it is after 3 p.m.
+    assert congestion.peak_share(18.5, 60, True) == 0.5              # half of it is before 7 p.m.
+    assert congestion.peak_share(23.5, 480, True) > 0                # runs into the morning peak
+    assert congestion.peak_share(17.0, 30, False) == 0.0             # weekend
+    pads = heliports()
+
+    def multiplier(hour):
+        ledger = Ledger()
+        decision.evaluate(origin=pads["61FL"], dest=pads["7FD7"], deadline_min=120, local_hour=hour,
+                          weekday=True, p_weather=None, weather_reasons=[], ledger=ledger)   # Tampa to Lakeland
+        return next(f for f in ledger.all() if f.label.startswith("Rush-hour multiplier"))
+
+    # The ambulance needs about 46 minutes to reach the hospital and load before it drives.
+    assert multiplier(13.0).value == 1.0
+    assert multiplier(14.5).value > 1.0 and "3:16 p.m." in multiplier(14.5).label   # called 2:30, drives in the peak
+    assert multiplier(16.0).value >= multiplier(14.0).value >= multiplier(13.0).value
+    assert multiplier(18.75).value == 1.0                                        # called 6:45, drives after 7
+    partly = multiplier(14.0)                                                    # drive starts 2:46, runs past 3
+    assert 1.0 < partly.value < multiplier(16.0).value and "% of the drive falls inside peak hours" in partly.label
 
 
 def test_rush_hour_changes_the_ground_option_only_at_peak():
